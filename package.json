@@ -1,0 +1,9 @@
+{
+  "name": "hooked-extension-bento",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "check": "node scripts/check.mjs"
+  }
+}
