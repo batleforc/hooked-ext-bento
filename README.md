@@ -7,7 +7,7 @@ presence route and answers (bento-pm/bento#148).
 
 ## Install
 
-In hooked: Settings → Extensions → Install from git, `https://github.com/batleforc/hooked-extension-bento`
+In hooked: Settings → Extensions → Install from git, `https://github.com/batleforc/hooked-ext-bento`
 (add `#branch` for another branch than `main`), then switch Bento on. While you develop, link the
 folder instead (the folder name must be the id, `bento`):
 
