@@ -1,14 +1,13 @@
 /*
  * The Bento extension's engine: the agents this hooked runs (agents.json), the Bento sessions it
- * runs (runs.json), Start (claim, then launch here or on a machine of the hub), and the reports.
+ * runs (runs.json), Start (claim, then launch here), and the reports.
  *
  * Both files live in the extension's data dir, mode 0600: they hold the agents' keys, so they stay
  * out of hooked's settings (GET /api/settings, which a hub reads from every machine).
  *
  * A run belongs to the machine whose hooked runs the session: only there do `turn:end` and
- * `session:end` fire. A hub claims (with the machine's runner name), then hands the claimed session
- * and the agent's key to that machine (POST /n/<machine>/api/bento/run, a launch: the machine needs
- * allow.launch), whose Bento extension launches the session and reports from there.
+ * `session:end` fire. So each machine claims for itself, under its own runner name: a person picks
+ * the machine in Bento, and that machine takes the session (takeNamed, when `bento.autoStart` is on).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,6 +19,7 @@ import {
 } from '../lib/protocol.js';
 
 const TICK_MS = 20000;      // three calls a lease of 60 s: one may fail without losing the session
+const TAKE_MS = 10000;      // a session launched in Bento for this machine starts this soon
 const PRESENCE_MS = 45000;  // Bento shows a runner online for 90 s after it heard from it
 const WAITING_MS = 3000;    // a waiting session hears a person's answer from Bento this soon
 
@@ -68,7 +68,7 @@ const client = (url, key) => bentoClient({ url, key, fetch: deps.fetch });
 // ── Agents ─────────────────────────────────────────────────────────────────────────────────────
 
 /** Adds an agent by its key: Bento tells its name and workspace. */
-export async function addAgent({ key, machine, project }) {
+export async function addAgent({ key, project }) {
   const k = String(key || '').trim();
   if (!k) throw new Error('Paste the agent\'s key, from Bento\'s Settings → Agents.');
   const url = bentoUrl();
@@ -76,16 +76,15 @@ export async function addAgent({ key, machine, project }) {
   const who = agentIdentity(await client(url, k).me());
   const agents = readAgents();
   const id = crypto.createHash('sha256').update(k).digest('hex').slice(0, 12);
-  const entry = { id, ...who, key: k, machine: String(machine || 'local'), project: String(project || '').trim() };
+  const entry = { id, ...who, key: k, project: String(project || '').trim() };
   writeJsonFile('agents.json', [...agents.filter((a) => a.id !== id), entry]);
   return entry;
 }
 
-export function changeAgent(id, { machine, project }) {
+export function changeAgent(id, { project }) {
   const agents = readAgents();
   const a = agents.find((x) => x.id === id);
   if (!a) throw new Error('No such agent.');
-  if (machine !== undefined) a.machine = String(machine || 'local');
   if (project !== undefined) a.project = String(project || '').trim();
   writeJsonFile('agents.json', agents);
   return a;
@@ -95,26 +94,8 @@ export function removeAgent(id) {
   writeJsonFile('agents.json', readAgents().filter((a) => a.id !== id));
 }
 
-// ── Machines ───────────────────────────────────────────────────────────────────────────────────
-
-/** This machine and, on a hub, every machine online: each claims in Bento under its own runner name. */
-export function machines() {
-  const local = { id: 'local', label: 'This machine', runner: { name: runnerName(os.hostname()), labels: LABELS }, online: true };
-  const nodes = (ctx.listSessionSources?.() || []).map((s) => ({
-    id: s.id, label: s.label || s.id, runner: { name: runnerName(s.id), labels: LABELS }, online: s.status === 'online',
-  }));
-  return [local, ...nodes];
-}
-
-/**
- * The machine a session goes to, among those online that may take it: the one its `runs_on` names,
- * else the agent's default, else the first. Null: none may.
- */
-export function machineFor(session, agent, list = machines()) {
-  const may = list.filter((m) => m.online && fits(session, m.runner));
-  const named = may.find((m) => (session.runs_on || []).includes(m.runner.name));
-  return named || may.find((m) => m.id === agent.machine) || may[0] || null;
-}
+/** This machine as a runner in Bento: the name set for it (`bento.runnerName`), else its host name. */
+export const thisRunner = () => ({ name: runnerName(ctx.settings()['bento.runnerName'] || os.hostname()), labels: LABELS });
 
 // ── Start ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -128,28 +109,25 @@ export async function listSessions() {
 }
 
 /**
- * Start: claims `session` for `machine` (its runner name and labels), then runs it there.
- * `origin`: this hooked's address as the person reached it, for Bento's link to the session.
+ * Start: claims `session` for this machine, then runs it here. `origin`: this hooked's address as
+ * the person reached it, for Bento's link to the session (none when no person started it).
  */
-export async function startSession({ agentId, session, machine, project }, origin) {
+export async function startSession({ agentId, session, project }, origin) {
   const agent = readAgents().find((a) => a.id === agentId);
   if (!agent) throw new Error('No such agent.');
   const url = bentoUrl();
-  const m = machines().find((x) => x.id === (machine || agent.machine)) || machines()[0];
-  if (!m.online) throw new Error(`Machine "${m.label}" is offline.`);
   const bento = client(url, agent.key);
-  const claimed = await bento.claim(agent.workspace, { ...m.runner, session, wait: 0 });
+  const claimed = await bento.claim(agent.workspace, { ...thisRunner(), session, wait: 0 });
   if (!claimed) throw new Error('This session is not pending any more, or it runs on another machine.');
-  const handover = {
+  const run = {
     url, key: agent.key, workspace: agent.workspace, claimed,
     project: String(project || '').trim() || stringSetting(claimed.settings, 'project') || agent.project || '',
     externalBase: origin,
   };
   try {
-    const sid = m.id === 'local' ? await runSession(handover) : await runOn(m, handover);
-    return { sessionId: sid, machine: m };
+    return { sessionId: await runSession(run) };
   } catch (e) {
-    const summary = `hooked could not start it on ${m.label}: ${e.message || e}`;
+    const summary = `hooked could not start it on ${thisRunner().name}: ${e.message || e}`;
     await bento.finish(agent.workspace, claimed.session.id, claimed.claim, { status: 'failed', summary: summary.slice(0, 1300) }).catch(() => {});
     throw e;
   }
@@ -157,26 +135,28 @@ export async function startSession({ agentId, session, machine, project }, origi
 
 const stringSetting = (settings, key) => (typeof settings?.[key] === 'string' ? settings[key].trim() : '');
 
-// Another machine of this hub: through the core's per-machine API, as the hooked's own MCP server
-// would (internal token). The machine applies its rules: multiMachineDrive and allow.launch.
-async function runOn(m, handover) {
-  const res = await deps.fetch(`http://127.0.0.1:${ctx.port}/n/${encodeURIComponent(m.id)}/api/bento/run`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${ctx.internalToken()}`, 'content-type': 'application/json' },
-    body: JSON.stringify(handover),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 404 && data?.error === 'extension_off') throw new Error(`switch the Bento extension on, on ${m.label}`);
-  if (!res.ok || !data?.sessionId) throw new Error(data?.error || `${m.label} answered ${res.status}`);
-  return data.sessionId;
+/**
+ * Every TAKE_MS, when `bento.autoStart` is on: starts the pending sessions a person launched for this
+ * machine by name. Any other one waits for a Start, even when this machine's labels cover it.
+ */
+export async function takeNamed() {
+  if (ctx.settings()['bento.autoStart'] !== true || !bentoUrl()) return;
+  const me = thisRunner();
+  for (const { agent, sessions, error } of await listSessions()) {
+    if (error) ctx.log(`Bento sessions of ${agent.name}: ${error}`);
+    for (const { session, issue } of sessions) {
+      if (session.status !== 'pending' || !session.runs_on?.includes(me.name) || !fits(session, me)) continue;
+      await startSession({ agentId: agent.id, session: session.id }).catch((e) => ctx.log(`Bento start of ${issue.identifier}: ${e.message}`));
+    }
+  }
 }
 
 const launch = (opts) => new Promise((resolve, reject) => {
   ctx.launchSession(opts, (err, info) => (err ? reject(err) : resolve(info.sessionId)));
 });
 
-/** Runs a claimed session here: a hooked session on the issue, in a worktree named after it. */
-export async function runSession({ url, key, workspace, claimed, project, externalBase }) {
+// Runs a claimed session here: a hooked session on the issue, in a worktree named after it.
+async function runSession({ url, key, workspace, claimed, project, externalBase }) {
   if (!url || !key || !workspace || !claimed?.session?.id || !claimed?.claim || !claimed?.issue?.identifier) throw ctx.err400('a claimed Bento session (with its claim), its URL and its key are required');
   const { session, issue, settings } = claimed;
   const model = stringSetting(settings, 'model');
@@ -348,16 +328,12 @@ export async function listen() {
   }
 }
 
-/** Every PRESENCE_MS: each agent shows in Bento as a runner on each machine online, taking nothing. */
+/** Every PRESENCE_MS: each agent shows in Bento as a runner on this machine, taking nothing. */
 export async function announce() {
   const url = bentoUrl();
   if (!url) return;
-  const online = machines().filter((m) => m.online);
   for (const agent of readAgents()) {
-    const bento = client(url, agent.key);
-    for (const m of online) {
-      await bento.presence(agent.workspace, m.runner).catch((e) => ctx.log(`Bento presence of ${m.runner.name}: ${e.message}`));
-    }
+    await client(url, agent.key).presence(agent.workspace, thisRunner()).catch((e) => ctx.log(`Bento presence of ${agent.name}: ${e.message}`));
   }
 }
 
@@ -391,6 +367,7 @@ export function startLoops() {
   every(WAITING_MS, listen);
   if (!ctx.service) return;
   every(PRESENCE_MS, announce);
+  every(TAKE_MS, takeNamed);
   announce().catch(() => {});
 }
 

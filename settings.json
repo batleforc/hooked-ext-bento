@@ -9,5 +9,22 @@
     "label": "Bento URL",
     "placeholder": "https://bento.example.com",
     "hint": "The Bento server the agents of the Bento page belong to."
+  },
+  "bento.runnerName": {
+    "type": "string",
+    "trim": true,
+    "allowEmpty": true,
+    "maxLength": 64,
+    "default": "",
+    "label": "This machine's name in Bento",
+    "placeholder": "gpu-box",
+    "hint": "The runner people pick in Bento, unique to this machine. Lowercased, spaces become dashes. Empty: its host name."
+  },
+  "bento.autoStart": {
+    "type": "bool",
+    "strict": true,
+    "default": false,
+    "label": "Start the sessions launched for this machine",
+    "hint": "A session launched in Bento on this machine's runner starts here with no click. Anyone who may launch the agent in Bento can then run it on this machine."
   }
 }
