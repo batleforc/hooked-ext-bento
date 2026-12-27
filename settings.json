@@ -8,6 +8,13 @@
     "default": "",
     "label": "Bento URL",
     "placeholder": "https://bento.example.com",
-    "hint": "The Bento server the agents of the Bento page belong to."
+    "hint": "The Bento server this machine is registered in."
+  },
+  "bento.autoStart": {
+    "type": "bool",
+    "strict": true,
+    "default": false,
+    "label": "Start the sessions launched for this machine",
+    "hint": "A session launched in Bento on this machine's name or labels starts here with no click. Anyone who may launch one of its agents in Bento can then run it here."
   }
 }
