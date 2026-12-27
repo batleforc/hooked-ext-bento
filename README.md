@@ -2,8 +2,8 @@
 
 hooked as the **interactive runner** of [Bento](https://github.com/bento-pm/bento) agents. Bento
 keeps the issue, the agent and the history of its runs; hooked runs the session and a person drives
-it. Off by default once installed (Settings → Extensions → Bento). It needs a Bento with the runner
-presence route and answers (bento-pm/bento#148).
+it. Off by default once installed (Settings → Extensions → Bento). It needs a Bento with registered
+runners (bento-pm/bento#299).
 
 ## Install
 
@@ -27,21 +27,20 @@ CI (`.github/workflows/ci.yml`) runs both, the check against hooked's `main`, an
 
 ## What it does
 
-- **Settings** (Settings → Extensions → Bento): `bento.url`, the Bento server;
-  `bento.runnerName`, this machine's name in Bento; `bento.labels`, its labels; and `bento.autoStart`, off by default (see
-  *Several machines*). The agents are added on the page, each
-  with its API key (Bento's Settings → Agents) and a project.
-  Bento's `GET /api/v1/me` tells the key's name and workspace. Agents and keys live in
-  `agents.json` in the extension's data dir (mode 0600), never in hooked's settings: a hub reads
-  every machine's `GET /api/settings`.
-- **Page** (`desktop.view`, `lib/view.js`): each agent's open sessions in Bento
-  (`GET /api/v1/workspaces/{ws}/agent-sessions`), with their issues. *Start* on a pending one asks
-  for the project, then claims that session (`claim` with `session`) under this machine's runner
-  name and starts a hooked session here (when that name and its labels cover `runs_on`): the issue
-  as its prompt, in a worktree of the project on the branch `bento/<identifier>` (with the session's
-  id appended when that branch exists). No project: hooked's default folder, no worktree. A
-  running one has *Open*, its `external_url`.
-- **Reports**, with the agent's key (`lib/protocol.js`, plain fetch after the reference runner of
+- **Settings** (Settings → Extensions → Bento): `bento.url`, the Bento server, and
+  `bento.autoStart`, off by default (see *Several machines*).
+- **This machine's key.** An admin registers the machine in Bento (Settings → Runners): its name, its
+  labels and the agents it runs. *Connect this machine* on the page takes the key shown there.
+  `GET /api/v1/runner` tells what the machine is registered as: it has no say in it. The key and the
+  project of each agent live in `runner.json` in the extension's data dir (mode 0600), never in
+  hooked's settings: a hub reads every machine's `GET /api/settings`.
+- **Page** (`desktop.view`, `lib/view.js`): each agent's sessions, with their issues: only the
+  pending ones this machine may run, and those it runs (`GET /api/v1/workspaces/{ws}/agent-sessions`).
+  *Start* on a pending one asks for the project, then claims it (`claim` with `session`) and starts a
+  hooked session here: the issue as its prompt, in a worktree of the project on the branch
+  `bento/<identifier>` (with the session's id appended when that branch exists). No project: hooked's
+  default folder, no worktree. A running one has *Open*, its `external_url`.
+- **Reports**, with the machine's key (`lib/protocol.js`, plain fetch after the reference runner of
   Bento's TypeScript SDK, `sdk/typescript/src/runner.ts`, which is not published):
   - `PATCH` `running` and `external_url` (`<origin>/session/<id>`, the origin the person used for
     *Start*; none for a session started by `bento.autoStart`) at launch;
@@ -70,34 +69,31 @@ CI (`.github/workflows/ci.yml`) runs both, the check against hooked's `main`, an
   in Bento (409: the lease ran out, or another claim took the session since) only stops the
   reporting, nothing more is sent for it: the session stays the person's.
 - **Agent tools** (`tools.cjs`): `bento_issue` reads the session's issue, `bento_comment` writes on
-  it as the agent. They post their launch key to `/api/bento/issue` and `/api/bento/comment`; the
+  it as the agent, through its session (`…/agent-sessions/{id}/issue` and `/comments`). They post their launch key to `/api/bento/issue` and `/api/bento/comment`; the
   key of the run stays in hooked.
-- **Presence**: every 45 s, each agent posts this machine to `POST …/runners/presence`
-  (`{ name, labels }`), which takes nothing but keeps the runner listed online (`GET …/runners`),
-  so people launching in Bento see this machine.
+- **Presence**: the look for new sessions, every 10 s, also shows the machine online in Bento.
 - The loops start from `afterResume`. Every process holds the runs of the sessions it drives (a
-  `npm run live` too); only the service finishes the runs whose session is gone, announces the
-  machine and starts the sessions launched for it: a `npm run live` next to it shares `runs.json`, and must not end the service's runs.
+  `npm run live` too); only the service finishes the runs whose session is gone, and looks
+  for the sessions launched for the machine: a `npm run live` next to it shares `runs.json`, and must not end the service's runs.
 
 ## Several machines
 
 Each machine works for itself, with or without a hub: install the extension on it, set the Bento URL
-and add the agent there. It needs a route to the Bento server, and keeps the agent's key.
+and connect it with its own key. It needs a route to the Bento server.
 
-- A machine is a runner in Bento: its name is `bento.runnerName`, else its host name (lowercased,
-  spaces as dashes), its labels `hooked` and those of `bento.labels` (`gpu`, `linux`…). Each machine needs its own name: set it where the host name
-  is random or shared, as in a container or an Eclipse Che workspace.
-- **Pick the machine in Bento**, when launching the agent on the issue: that sets `runs_on` to its
-  name, or to a label. An agent's own `runs_on` (its settings in Bento) is what a launch on any runner
-  uses. With `bento.autoStart` on, the machine looks every 10 s for the sessions whose `runs_on` its
-  name and labels all cover, and starts them in the agent's project. Off, they wait for a *Start* on
-  its page. Several machines with the label: the first to claim it runs it.
-- A session whose `runs_on` is empty always waits for a *Start*, on the machine where it should run.
-- `bento.autoStart` lets anyone who may launch the agent in Bento run it on that machine, so it is
-  each machine's own choice. The hub's `allow.launch` plays no part: the hub is not involved.
+- **An admin decides in Bento** the machine's name, its labels and its agents. Bento shows it no
+  other session. Removing it there stops its key at once.
+- **Pick the machine in Bento** when launching the agent: by name, by label, or any runner. With
+  `bento.autoStart` on, the machine starts the sessions launched on its name or labels within 10 s,
+  in the agent's project. Off, they wait for a *Start* on its page. Several machines with the label:
+  the first to claim it runs it.
+- A session launched on any runner always waits for a *Start*, on the machine where it should run.
+- `bento.autoStart` lets anyone who may launch these agents in Bento run them here, so it is each
+  machine's own choice. The hub's `allow.launch` plays no part: the hub is not involved.
 
 ## Data
 
-`agents.json` (`[{ id, name, workspace, workspaceName, key, project }]`) and `runs.json`
+`runner.json` (`{ key, projects: { <agent>: <folder> } }`) and `runs.json`
 (`{ <hooked session>: { url, key, workspace, session, claim, issue, branch, externalUrl, state, reported } }`),
 both 0600 in `~/.claude/hooked/extension-data/bento/`.
+An `agents.json` left by a version before the runner's key is not read any more: delete it, it holds agents' keys.

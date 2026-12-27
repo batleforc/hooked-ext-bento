@@ -8,32 +8,13 @@
     "default": "",
     "label": "Bento URL",
     "placeholder": "https://bento.example.com",
-    "hint": "The Bento server the agents of the Bento page belong to."
-  },
-  "bento.runnerName": {
-    "type": "string",
-    "trim": true,
-    "allowEmpty": true,
-    "maxLength": 64,
-    "default": "",
-    "label": "This machine's name in Bento",
-    "placeholder": "gpu-box",
-    "hint": "The runner people pick in Bento, unique to this machine. Lowercased, spaces become dashes. Empty: its host name."
-  },
-  "bento.labels": {
-    "type": "list",
-    "items": { "type": "string", "trim": true, "pattern": "^[!-~]{1,64}$", "patternHint": "must be 1 to 64 characters, with no space or accent" },
-    "dedupe": true,
-    "maxItems": 15,
-    "default": [],
-    "label": "This machine's labels in Bento",
-    "hint": "What it is or has, such as gpu or linux: a session launched on a label goes to one of the machines that carry it. The label hooked is always there."
+    "hint": "The Bento server this machine is registered in."
   },
   "bento.autoStart": {
     "type": "bool",
     "strict": true,
     "default": false,
     "label": "Start the sessions launched for this machine",
-    "hint": "A session launched in Bento on this machine's name or labels starts here with no click. Anyone who may launch the agent in Bento can then run it on this machine."
+    "hint": "A session launched in Bento on this machine's name or labels starts here with no click. Anyone who may launch one of its agents in Bento can then run it here."
   }
 }

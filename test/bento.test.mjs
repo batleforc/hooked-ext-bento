@@ -4,15 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  useBentoContext, addAgent, readAgents, readRuns, startSession, onTurnEnd, onSessionEnd, tick, announce, listen,
-  readIssue, writeComment, thisRunner, takeLaunched,
+  useBentoContext, connect, disconnect, setProject, readRunner, readRuns, lookUp, startSession, onTurnEnd, onSessionEnd,
+  tick, listen, readIssue, writeComment, takeLaunched,
 } from '../server/bento.js';
-import { stateOf, usageSince, turnSteps, branchFor, endOf, fits, agentIdentity, runnerName } from '../lib/protocol.js';
-import { listView, startView } from '../lib/view.js';
+import { stateOf, usageSince, turnSteps, branchFor, endOf } from '../lib/protocol.js';
+import { listView, startView, projectView } from '../lib/view.js';
 
 const WS = 'ws-1';
 const ISSUE = { id: 'i1', identifier: 'ENG-1', title: 'Fix the login', description: 'It fails on Sundays.' };
-const PENDING = { id: 's1', status: 'pending', runs_on: [], issue: 'i1' };
+const PENDING = { id: 's1', status: 'pending', runs_on: [], issue: 'i1', agent: 'a1' };
+const RUNNER = { name: 'gpu-box', labels: ['gpu'], workspace: WS, workspace_name: 'Acme', agents: [{ id: 'a1', name: 'Reviewer' }] };
 // A permission card as hooked shows it (server/agent.js permissionQuestion).
 const PERMISSION = {
   kind: 'permission', id: 'ask-1', toolName: 'Bash',
@@ -24,14 +25,14 @@ const PERMISSION = {
 // It also plays hooked's own /api/reply and /api/plan: they answer the card of `live`.
 function fakeBento(live) {
   const calls = [];
-  const state = { status: 'running', claims: 0, holder: null, claim: { session: { ...PENDING, status: 'running' }, issue: ISSUE, settings: {}, lease_seconds: 60 } };
+  const state = { status: 'running', claims: 0, holder: null, claim: { session: { ...PENDING, status: 'running', runner: RUNNER.name }, issue: ISSUE, settings: {}, lease_seconds: 60 } };
   const fetch = async (url, init = {}) => {
     const u = new URL(url);
     const body = init.body ? JSON.parse(init.body) : undefined;
     calls.push({ method: init.method || 'GET', path: u.pathname, claim: u.searchParams.get('claim'), body, auth: init.headers?.authorization });
     const reply = (data, status = 200) => new Response(data === null ? null : JSON.stringify(data), { status });
     // A call on a claimed session needs the claim holding it: none is a 400, another one a 409.
-    if (/\/agent-sessions\/s1(\/(heartbeat|steps|finish))?$/.test(u.pathname)) {
+    if (/\/agent-sessions\/s1(\/(heartbeat|steps|finish|issue|comments))?$/.test(u.pathname)) {
       const claim = u.searchParams.get('claim');
       if (!claim) return reply({ message: 'Send the claim' }, 400);
       if (claim !== state.holder) return reply({ message: 'This session is not running' }, 409);
@@ -42,14 +43,13 @@ function fakeBento(live) {
       Object.assign(s, { ask: null, busy: true });
       return reply({ ok: true });
     }
-    if (u.pathname === '/api/v1/me') return reply({ name: 'Reviewer', workspaces: [{ id: WS, name: 'Acme' }], current_workspace: WS });
-    if (u.pathname.endsWith('/runners/presence')) return reply(null, 204);
+    if (u.pathname === '/api/v1/runner') return init.headers.authorization === 'Bearer bento_run_key' ? reply(RUNNER) : reply({ message: 'Sign in first.' }, 401);
     if (u.pathname.endsWith('/claim')) {
       state.holder = `claim-${++state.claims}`;
       return reply({ ...state.claim, claim: state.holder });
     }
     if (u.pathname.endsWith('/agent-sessions')) return reply([{ session: { ...PENDING, ...state.pending }, issue: ISSUE }]);
-    if (/\/issues\/ENG-1$/.test(u.pathname)) return reply(ISSUE);
+    if (u.pathname.endsWith('/s1/issue')) return reply(ISSUE);
     if (u.pathname.endsWith('/comments')) return reply({ id: 'c1', body: body.body });
     if (state.refuse) return reply({ detail: 'This session is not running' }, state.refuse);
     const answer = state.answer || null;
@@ -64,7 +64,7 @@ function fakeCtx(over = {}) {
   const live = new Map();
   const ctx = {
     dataDir, port: 4123, live, launches: [], killed: [], service: true,
-    settings: () => ({ 'bento.url': 'https://bento.example/', 'bento.autoStart': ctx.autoStart, 'bento.runnerName': ctx.runnerName, 'bento.labels': ctx.labels }),
+    settings: () => ({ 'bento.url': 'https://bento.example/', 'bento.autoStart': ctx.autoStart }),
     internalToken: () => 'hki_internal',
     isValidModelArg: () => true,
     err400: (m) => Object.assign(new Error(m), { code: 400 }),
@@ -94,7 +94,8 @@ beforeEach(async () => {
   ctx = fakeCtx();
   bento = fakeBento(() => ctx.live);
   useBentoContext(ctx, { fetch: bento.fetch });
-  await addAgent({ key: 'bento_key', project: '/repo' });
+  await connect('bento_run_key');
+  setProject('a1', '/repo');
 });
 
 describe('the protocol pieces', () => {
@@ -126,11 +127,9 @@ describe('the protocol pieces', () => {
     expect(turnSteps({ text: '', toolIters: 0 })[0].text).toBe('A turn ended');
   });
 
-  it('names the branch after the issue, and the runner as Bento accepts it', () => {
+  it('names the branch after the issue', () => {
     expect(branchFor('ENG-12')).toBe('bento/eng-12');
     expect(branchFor('ENG-12', 'ab12')).toBe('bento/eng-12-ab12');
-    expect(runnerName('My Laptop')).toBe('my-laptop');
-    expect(runnerName('')).toBe('hooked');
   });
 
   it('ends with the pull request the session linked, failed on an error', () => {
@@ -139,51 +138,34 @@ describe('the protocol pieces', () => {
     expect(end).toEqual({ status: 'succeeded', summary: 'Done', branch: 'bento/eng-1', pull_request: 'https://g/x/pull/2' });
     expect(endOf({ reason: 'error', parse }).status).toBe('failed');
   });
-
-  it('matches runs_on against a runner\'s name and labels', () => {
-    expect(fits({ runs_on: [] }, { name: 'a', labels: [] })).toBe(true);
-    expect(fits({ runs_on: ['gpu-box'] }, { name: 'gpu-box', labels: ['hooked'] })).toBe(true);
-    expect(fits({ runs_on: ['hooked', 'gpu'] }, { name: 'x', labels: ['hooked'] })).toBe(false);
-  });
-
-  it('finds the workspace of a key', () => {
-    expect(agentIdentity({ name: 'R', workspaces: [{ id: 'a' }, { id: 'b', name: 'B' }], current_workspace: 'b' })).toMatchObject({ workspace: 'b', workspaceName: 'B' });
-    expect(() => agentIdentity({ workspaces: [] })).toThrow(/no workspace/);
-  });
 });
 
-describe('agents and this machine', () => {
-  it('adds an agent by its key, kept out of the settings in a private file', () => {
-    const [a] = readAgents();
-    expect(a).toMatchObject({ name: 'Reviewer', workspace: WS, workspaceName: 'Acme', key: 'bento_key', project: '/repo' });
-    expect(bento.calls[0]).toMatchObject({ path: '/api/v1/me', auth: 'Bearer bento_key' });
-    expect(fs.statSync(path.join(ctx.dataDir, 'agents.json')).mode & 0o777).toBe(0o600);
+describe('this machine in Bento', () => {
+  it('is what an admin registered, by its key, kept out of the settings in a private file', async () => {
+    expect(readRunner()).toEqual({ key: 'bento_run_key', projects: { a1: '/repo' } });
+    expect(bento.calls[0]).toMatchObject({ path: '/api/v1/runner', auth: 'Bearer bento_run_key' });
+    expect(fs.statSync(path.join(ctx.dataDir, 'runner.json')).mode & 0o777).toBe(0o600);
+    const { who, sessions } = await lookUp();
+    expect([who.name, sessions.length]).toEqual(['gpu-box', 1]);
   });
 
-  it('is named by its setting, else by its host name', () => {
-    expect(thisRunner().name).toBe(runnerName(os.hostname()));
-    ctx.runnerName = 'GPU Box';
-    expect(thisRunner()).toEqual({ name: 'gpu-box', labels: ['hooked'] });
-    ctx.labels = ['gpu', 'hooked'];
-    expect(thisRunner().labels).toEqual(['hooked', 'gpu']);
-  });
-
-  it('shows this machine in Bento, claiming no session', async () => {
-    await announce();
-    expect(bento.calls.some((c) => c.path.endsWith('/claim'))).toBe(false);
-    const seen = bento.calls.filter((c) => c.path === `/api/v1/workspaces/${WS}/runners/presence`);
-    expect(seen.map((c) => [c.method, c.body])).toEqual([['POST', { name: runnerName(os.hostname()), labels: ['hooked'] }]]);
+  it('keeps the key it has when a new one is refused, and its projects when it changes', async () => {
+    await expect(connect('wrong')).rejects.toThrow(/Sign in/);
+    await connect('bento_run_key');
+    expect(readRunner()).toEqual({ key: 'bento_run_key', projects: { a1: '/repo' } });
+    disconnect();
+    expect(readRunner()).toBeNull();
+    expect(await lookUp()).toBeNull();
   });
 });
 
 describe('a Bento session in hooked', () => {
-  const agentId = () => readAgents()[0].id;
-  const start = (extra = {}) => startSession({ agentId: agentId(), session: 's1', ...extra }, 'http://hooked.local:4123');
+  const start = (extra = {}) => startSession({ workspace: WS, session: 's1', ...extra }, 'http://hooked.local:4123');
 
   it('Start claims the session picked, launches it on the issue in a worktree named after it, and links it', async () => {
     const { sessionId } = await start();
     expect(sessionId).toBe('sid-1');
-    expect(bento.last(/claim$/).body).toMatchObject({ name: runnerName(os.hostname()), labels: ['hooked'], session: 's1', wait: 0 });
+    expect(bento.last(/claim$/).body).toEqual({ session: 's1', wait: 0 });
     expect(ctx.launches[0]).toMatchObject({ cwd: '/repo', worktree: { branch: 'bento/eng-1' } });
     expect(ctx.launches[0].prompt).toMatch(/^ENG-1: Fix the login\n\nIt fails on Sundays\./);
     expect(bento.last(/agent-sessions\/s1$/)).toMatchObject({
@@ -209,32 +191,22 @@ describe('a Bento session in hooked', () => {
   });
 
   it('starts by itself only a pending session launched for its name or labels, once told to', async () => {
-    const me = thisRunner().name;
-    const runsOn = async (pending) => { bento.state.pending = pending; await takeLaunched(); return ctx.launches.length; };
-    expect(await runsOn({ runs_on: [me] }), 'off by default').toBe(0);
+    const launched = async (pending) => { bento.state.pending = pending; await takeLaunched(); return ctx.launches.length; };
+    expect(await launched({ runs_on: ['gpu'] }), 'off by default').toBe(0);
+    expect(bento.last(/agent-sessions$/).auth, 'it still shows it is there').toBe('Bearer bento_run_key');
     ctx.autoStart = true;
-    expect(await runsOn({ runs_on: [] })).toBe(0);
-    expect(await runsOn({ runs_on: ['gpu-box'] })).toBe(0);
-    expect(await runsOn({ runs_on: [me, 'gpu'] })).toBe(0);
-    expect(await runsOn({ runs_on: [me], status: 'running' })).toBe(0);
+    expect(await launched({ runs_on: [] }), 'on any runner: a person starts it').toBe(0);
+    expect(await launched({ runs_on: ['gpu'], status: 'running' })).toBe(0);
     expect(bento.calls.some((c) => c.path.endsWith('/claim'))).toBe(false);
-    expect(await runsOn({ runs_on: [me] })).toBe(1);
-    expect(bento.last(/claim$/).body).toMatchObject({ name: me, session: 's1' });
+    expect(await launched({ runs_on: ['gpu'] })).toBe(1);
+    expect(bento.last(/claim$/).body).toEqual({ session: 's1', wait: 0 });
     expect(ctx.launches[0].cwd).toBe('/repo');
     expect(bento.last(/agent-sessions\/s1$/).body).toEqual({ status: 'running' });
   });
 
-  it('starts by itself a session launched on one of its labels', async () => {
-    Object.assign(ctx, { autoStart: true, labels: ['gpu', 'linux'] });
-    bento.state.pending = { runs_on: ['gpu'] };
-    await takeLaunched();
-    expect(ctx.launches).toHaveLength(1);
-    expect(bento.last(/claim$/).body.labels).toEqual(['hooked', 'gpu', 'linux']);
-  });
-
   it('tells Bento, and goes on, when a session it took by itself cannot start', async () => {
     ctx.autoStart = true;
-    bento.state.pending = { runs_on: [thisRunner().name] };
+    bento.state.pending = { runs_on: ['gpu-box'] };
     ctx.launchError = () => new Error('not a git repository: /repo');
     await takeLaunched();
     expect(bento.last(/finish$/).body.status).toBe('failed');
@@ -406,29 +378,32 @@ describe('a Bento session in hooked', () => {
     await start();
     expect(await readIssue('lk-1')).toMatchObject({ identifier: 'ENG-1' });
     await writeComment('lk-1', 'Working on it.');
-    expect(bento.last(/comments$/)).toMatchObject({ path: `/api/v1/workspaces/${WS}/issues/ENG-1/comments`, body: { body: 'Working on it.' }, auth: 'Bearer bento_key' });
+    expect(bento.last(/comments$/)).toMatchObject({ path: `/api/v1/workspaces/${WS}/agent-sessions/s1/comments`, claim: 'claim-1', body: { body: 'Working on it.' }, auth: 'Bearer bento_run_key' });
     await expect(readIssue('other')).rejects.toThrow(/does not run a Bento issue/);
     await expect(writeComment('lk-1', ' ')).rejects.toThrow(/body/);
   });
 });
 
 describe('the page', () => {
-  const agent = { id: 'a1', name: 'Reviewer', workspaceName: 'Acme', project: '/repo' };
-  const runner = { name: 'laptop', labels: ['hooked'] };
-
-  it('offers Start on a pending session, Open on a running one', () => {
-    const running = { session: { id: 's2', status: 'running', runner: 'laptop', external_url: 'http://h/session/x', runs_on: [] }, issue: { identifier: 'ENG-2', title: 'B' } };
-    const v = listView({ url: 'https://b', agents: [{ agent, sessions: [{ session: PENDING, issue: ISSUE }, running] }], runner });
+  it('offers Start on a pending session, Open on a running one, under their agent', () => {
+    const running = { session: { id: 's2', agent: 'a1', status: 'running', runner: 'gpu-box', external_url: 'http://h/session/x', runs_on: [] }, issue: { identifier: 'ENG-2', title: 'B' } };
+    const v = listView({ url: 'https://b', found: { who: RUNNER, sessions: [{ session: PENDING, issue: ISSUE }, running] }, projects: { a1: '/repo' } });
     const items = v.children.find((c) => c.type === 'list').items;
-    expect(items[0].actions[0]).toMatchObject({ label: 'Start', action: { view: 'start/a1/s1' } });
+    expect(items[0].actions[0]).toMatchObject({ label: 'Start', action: { view: 'start/s1' } });
     expect(items[1].actions[0]).toMatchObject({ label: 'Open', action: { open: { url: 'http://h/session/x' } } });
   });
 
-  it('offers Start only for a session this machine may run', () => {
-    const view = (runs_on) => startView({ agent, item: { session: { ...PENDING, runs_on }, issue: ISSUE }, runner }).children;
-    const form = view(['laptop']).find((c) => c.type === 'form');
+  it('says how to connect, and why Bento refused', () => {
+    const none = listView({ url: 'https://b', found: null, projects: {} });
+    expect(none.children[0].actions[0].action).toEqual({ view: 'connect' });
+    const refused = listView({ url: 'https://b', found: { error: 'Sign in first.' }, projects: {} });
+    expect(refused.children.at(-1)).toMatchObject({ value: 'Sign in first.', tone: 'error' });
+  });
+
+  it('starts a session in the project of its agent', () => {
+    const form = startView({ item: { session: PENDING, issue: ISSUE }, workspace: WS, project: '/repo' }).children.at(-1);
     expect(form.fields.map((f) => [f.key, f.value])).toEqual([['project', '/repo']]);
-    expect(form.submit.action.body).toEqual({ op: 'start', agent: 'a1', session: 's1' });
-    expect(view(['gpu-box']).at(-1)).toMatchObject({ type: 'empty', text: 'This machine (laptop) does not match what this session runs on: gpu-box. Start it there.' });
+    expect(form.submit.action.body).toEqual({ op: 'start', workspace: WS, session: 's1' });
+    expect(projectView({ agent: RUNNER.agents[0] }).children.at(-1).submit.action.body).toEqual({ op: 'project', agent: 'a1' });
   });
 });
