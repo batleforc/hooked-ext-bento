@@ -7,7 +7,7 @@
  *
  * A run belongs to the machine whose hooked runs the session: only there do `turn:end` and
  * `session:end` fire. So each machine claims for itself, under its own runner name: a person picks
- * the machine in Bento, and that machine takes the session (takeNamed, when `bento.autoStart` is on).
+ * the machine in Bento, by name or label, and that machine takes the session (takeLaunched, when `bento.autoStart` is on).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -94,8 +94,14 @@ export function removeAgent(id) {
   writeJsonFile('agents.json', readAgents().filter((a) => a.id !== id));
 }
 
-/** This machine as a runner in Bento: the name set for it (`bento.runnerName`), else its host name. */
-export const thisRunner = () => ({ name: runnerName(ctx.settings()['bento.runnerName'] || os.hostname()), labels: LABELS });
+/** This machine as a runner in Bento: its name (`bento.runnerName`, else its host name) and labels. */
+export function thisRunner() {
+  const s = ctx.settings();
+  return {
+    name: runnerName(s['bento.runnerName'] || os.hostname()),
+    labels: [...new Set([...LABELS, ...(s['bento.labels'] || [])])],
+  };
+}
 
 // ── Start ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -136,16 +142,17 @@ export async function startSession({ agentId, session, project }, origin) {
 const stringSetting = (settings, key) => (typeof settings?.[key] === 'string' ? settings[key].trim() : '');
 
 /**
- * Every TAKE_MS, when `bento.autoStart` is on: starts the pending sessions a person launched for this
- * machine by name. Any other one waits for a Start, even when this machine's labels cover it.
+ * Every TAKE_MS, when `bento.autoStart` is on: starts the pending sessions whose `runs_on` this
+ * machine's name and labels cover. One launched on any runner waits for a Start. Several machines
+ * may go for the same one: Bento gives it to the first.
  */
-export async function takeNamed() {
+export async function takeLaunched() {
   if (ctx.settings()['bento.autoStart'] !== true || !bentoUrl()) return;
   const me = thisRunner();
   for (const { agent, sessions, error } of await listSessions()) {
     if (error) ctx.log(`Bento sessions of ${agent.name}: ${error}`);
     for (const { session, issue } of sessions) {
-      if (session.status !== 'pending' || !session.runs_on?.includes(me.name) || !fits(session, me)) continue;
+      if (session.status !== 'pending' || !session.runs_on?.length || !fits(session, me)) continue;
       await startSession({ agentId: agent.id, session: session.id }).catch((e) => ctx.log(`Bento start of ${issue.identifier}: ${e.message}`));
     }
   }
@@ -367,7 +374,7 @@ export function startLoops() {
   every(WAITING_MS, listen);
   if (!ctx.service) return;
   every(PRESENCE_MS, announce);
-  every(TAKE_MS, takeNamed);
+  every(TAKE_MS, takeLaunched);
   announce().catch(() => {});
 }
 

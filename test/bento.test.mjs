@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   useBentoContext, addAgent, readAgents, readRuns, startSession, onTurnEnd, onSessionEnd, tick, announce, listen,
-  readIssue, writeComment, thisRunner, takeNamed,
+  readIssue, writeComment, thisRunner, takeLaunched,
 } from '../server/bento.js';
 import { stateOf, usageSince, turnSteps, branchFor, endOf, fits, agentIdentity, runnerName } from '../lib/protocol.js';
 import { listView, startView } from '../lib/view.js';
@@ -64,7 +64,7 @@ function fakeCtx(over = {}) {
   const live = new Map();
   const ctx = {
     dataDir, port: 4123, live, launches: [], killed: [], service: true,
-    settings: () => ({ 'bento.url': 'https://bento.example/', 'bento.autoStart': ctx.autoStart, 'bento.runnerName': ctx.runnerName }),
+    settings: () => ({ 'bento.url': 'https://bento.example/', 'bento.autoStart': ctx.autoStart, 'bento.runnerName': ctx.runnerName, 'bento.labels': ctx.labels }),
     internalToken: () => 'hki_internal',
     isValidModelArg: () => true,
     err400: (m) => Object.assign(new Error(m), { code: 400 }),
@@ -163,7 +163,9 @@ describe('agents and this machine', () => {
   it('is named by its setting, else by its host name', () => {
     expect(thisRunner().name).toBe(runnerName(os.hostname()));
     ctx.runnerName = 'GPU Box';
-    expect(thisRunner().name).toBe('gpu-box');
+    expect(thisRunner()).toEqual({ name: 'gpu-box', labels: ['hooked'] });
+    ctx.labels = ['gpu', 'hooked'];
+    expect(thisRunner().labels).toEqual(['hooked', 'gpu']);
   });
 
   it('shows this machine in Bento, claiming no session', async () => {
@@ -206,13 +208,13 @@ describe('a Bento session in hooked', () => {
     expect(readRuns()).toEqual({});
   });
 
-  it('starts by itself only a pending session launched for this machine by name, once told to', async () => {
+  it('starts by itself only a pending session launched for its name or labels, once told to', async () => {
     const me = thisRunner().name;
-    const runsOn = async (pending) => { bento.state.pending = pending; await takeNamed(); return ctx.launches.length; };
+    const runsOn = async (pending) => { bento.state.pending = pending; await takeLaunched(); return ctx.launches.length; };
     expect(await runsOn({ runs_on: [me] }), 'off by default').toBe(0);
     ctx.autoStart = true;
     expect(await runsOn({ runs_on: [] })).toBe(0);
-    expect(await runsOn({ runs_on: ['hooked'] })).toBe(0);
+    expect(await runsOn({ runs_on: ['gpu-box'] })).toBe(0);
     expect(await runsOn({ runs_on: [me, 'gpu'] })).toBe(0);
     expect(await runsOn({ runs_on: [me], status: 'running' })).toBe(0);
     expect(bento.calls.some((c) => c.path.endsWith('/claim'))).toBe(false);
@@ -222,11 +224,19 @@ describe('a Bento session in hooked', () => {
     expect(bento.last(/agent-sessions\/s1$/).body).toEqual({ status: 'running' });
   });
 
+  it('starts by itself a session launched on one of its labels', async () => {
+    Object.assign(ctx, { autoStart: true, labels: ['gpu', 'linux'] });
+    bento.state.pending = { runs_on: ['gpu'] };
+    await takeLaunched();
+    expect(ctx.launches).toHaveLength(1);
+    expect(bento.last(/claim$/).body.labels).toEqual(['hooked', 'gpu', 'linux']);
+  });
+
   it('tells Bento, and goes on, when a session it took by itself cannot start', async () => {
     ctx.autoStart = true;
     bento.state.pending = { runs_on: [thisRunner().name] };
     ctx.launchError = () => new Error('not a git repository: /repo');
-    await takeNamed();
+    await takeLaunched();
     expect(bento.last(/finish$/).body.status).toBe('failed');
   });
 

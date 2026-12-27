@@ -28,7 +28,7 @@ CI (`.github/workflows/ci.yml`) runs both, the check against hooked's `main`, an
 ## What it does
 
 - **Settings** (Settings → Extensions → Bento): `bento.url`, the Bento server;
-  `bento.runnerName`, this machine's name in Bento, and `bento.autoStart`, off by default (see
+  `bento.runnerName`, this machine's name in Bento; `bento.labels`, its labels; and `bento.autoStart`, off by default (see
   *Several machines*). The agents are added on the page, each
   with its API key (Bento's Settings → Agents) and a project.
   Bento's `GET /api/v1/me` tells the key's name and workspace. Agents and keys live in
@@ -85,12 +85,14 @@ Each machine works for itself, with or without a hub: install the extension on i
 and add the agent there. It needs a route to the Bento server, and keeps the agent's key.
 
 - A machine is a runner in Bento: its name is `bento.runnerName`, else its host name (lowercased,
-  spaces as dashes), its label `hooked`. Each machine needs its own name: set it where the host name
+  spaces as dashes), its labels `hooked` and those of `bento.labels` (`gpu`, `linux`…). Each machine needs its own name: set it where the host name
   is random or shared, as in a container or an Eclipse Che workspace.
-- **Pick the machine in Bento**, when launching the agent on the issue: that sets
-  `runs_on: ["<machine>"]`. With `bento.autoStart` on, the machine looks for the sessions naming it
-  every 10 s, and starts them in the agent's project. Off, they wait for a *Start* on its page.
-- A session launched on any runner always waits for a *Start*, on the machine where it should run.
+- **Pick the machine in Bento**, when launching the agent on the issue: that sets `runs_on` to its
+  name, or to a label. An agent's own `runs_on` (its settings in Bento) is what a launch on any runner
+  uses. With `bento.autoStart` on, the machine looks every 10 s for the sessions whose `runs_on` its
+  name and labels all cover, and starts them in the agent's project. Off, they wait for a *Start* on
+  its page. Several machines with the label: the first to claim it runs it.
+- A session whose `runs_on` is empty always waits for a *Start*, on the machine where it should run.
 - `bento.autoStart` lets anyone who may launch the agent in Bento run it on that machine, so it is
   each machine's own choice. The hub's `allow.launch` plays no part: the hub is not involved.
 
