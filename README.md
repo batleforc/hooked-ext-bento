@@ -96,4 +96,10 @@ and connect it with its own key. It needs a route to the Bento server.
 `runner.json` (`{ key, projects: { <agent>: <folder> } }`) and `runs.json`
 (`{ <hooked session>: { url, key, workspace, session, claim, issue, branch, externalUrl, state, reported } }`),
 both 0600 in `~/.claude/hooked/extension-data/bento/`.
-An `agents.json` left by a version before the runner's key is not read any more: delete it, it holds agents' keys.
+
+## From a version with the agents' keys
+
+1. Update Bento first: an older one has no runner keys, and this version does nothing with it.
+2. In Bento, register every machine of an agent at once: from the first one on, the agent's own key takes no more sessions.
+3. Update the extension on each machine, *Connect this machine* with its key, and set the projects again.
+4. Delete the old `agents.json`, next to `runner.json`: it is not read any more, and still holds the agents' keys.
